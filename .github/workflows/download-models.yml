@@ -1,0 +1,97 @@
+name: Download and publish Danory models
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'GitHub Release tag for the model bundle'
+        required: true
+        default: 'danory-models-v1'
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: danory-model-release-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  download-and-release:
+    name: Download models on GitHub and publish release assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Prepare tools and directories
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends curl ca-certificates python3-pip python3-venv
+          mkdir -p dist/e5-small
+          python3 -m venv .venv
+          .venv/bin/pip install --upgrade pip huggingface_hub
+
+      - name: Download Qwen3-1.7B GGUF from Hugging Face via GitHub runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fL --retry 8 --retry-all-errors --retry-delay 5 \
+            'https://huggingface.co/bartowski/Qwen_Qwen3-1.7B-GGUF/resolve/main/Qwen_Qwen3-1.7B-Q4_K_M.gguf' \
+            -o dist/Qwen3-1.7B-Q4_K_M.gguf
+          echo '72c5c3cb38fa32d5256e2fe30d03e7a64c6c79e668ad84057e3bd66e250b24fb  dist/Qwen3-1.7B-Q4_K_M.gguf' | sha256sum -c -
+
+      - name: Download multilingual E5-small via GitHub runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          .venv/bin/hf download intfloat/multilingual-e5-small \
+            --include 'model.safetensors' 'config.json' 'tokenizer.json' \
+                      'tokenizer_config.json' 'special_tokens_map.json' \
+                      'sentencepiece.bpe.model' 'modules.json' '1_Pooling/*' \
+            --local-dir dist/e5-small
+          tar -czf dist/e5-small.tar.gz -C dist/e5-small .
+          test -s dist/e5-small.tar.gz
+
+      - name: Download multilingual reranker GGUF from Hugging Face via GitHub runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fL --retry 8 --retry-all-errors --retry-delay 5 \
+            'https://huggingface.co/Q-P1NG/multilingual-reranker-small-GGUF/resolve/main/multilingual-reranker-small-v1.2-Q8_0.gguf' \
+            -o dist/multilingual-reranker-small-v1.2-Q8_0.gguf
+          echo 'fdc769dc038e490edba23cb6313c96d7272e93e7be5945487fb7f136af27478d  dist/multilingual-reranker-small-v1.2-Q8_0.gguf' | sha256sum -c -
+
+      - name: Create release checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum \
+            Qwen3-1.7B-Q4_K_M.gguf \
+            e5-small.tar.gz \
+            multilingual-reranker-small-v1.2-Q8_0.gguf \
+            > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish assets to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          name: Danory model bundle ${{ inputs.release_tag }}
+          body: |
+            Model bundle downloaded by GitHub Actions.
+
+            Assets:
+            - Qwen3-1.7B Q4_K_M (chat)
+            - multilingual-e5-small (embeddings; not yet wired into chat retrieval)
+            - multilingual-reranker-small Q8_0 (standalone local service)
+            - SHA256SUMS (integrity manifest)
+          files: |
+            dist/Qwen3-1.7B-Q4_K_M.gguf
+            dist/e5-small.tar.gz
+            dist/multilingual-reranker-small-v1.2-Q8_0.gguf
+            dist/SHA256SUMS
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          make_latest: false
